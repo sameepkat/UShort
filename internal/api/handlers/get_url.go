@@ -43,6 +43,7 @@ func GetURL(urlService *service.URLService) gin.HandlerFunc {
 			return
 		}
 
+		go urlService.RecordClick(url.ID, c.Request.Referer())
 		c.Redirect(http.StatusFound, url.OriginalURL)
 
 	}

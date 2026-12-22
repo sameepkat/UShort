@@ -17,6 +17,7 @@ func SetupRoutes(c *gin.RouterGroup, urlService *service.URLService, userService
 	c.GET("/health", handlers.HealthCheck(urlService))
 	c.POST("/shorten", middleware.IsAuthorized, middleware.UrlSanitizer, handlers.Shorten(urlService))
 	c.GET("/urls", middleware.IsAuthorized, handlers.GetUserURLs(urlService))
+	c.GET("/urls/:id/analytics", middleware.IsAuthorized, handlers.GetURLAnalytics(urlService))
 	c.PATCH("/urls/:id", middleware.IsAuthorized, handlers.UpdateURL(urlService))
 	c.DELETE("/urls/:id", middleware.IsAuthorized, handlers.DeleteURL(urlService))
 	c.GET("/continue", handlers.Continue)

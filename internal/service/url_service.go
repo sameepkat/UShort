@@ -202,12 +202,152 @@ func (s *URLService) GetOriginalURL(ctx context.Context, shortCode string) (*mod
 	return &url, nil
 }
 
+type DailyClick struct {
+	Date   string `json:"date"`
+	Clicks int64  `json:"clicks"`
+}
+
+type ReferrerStat struct {
+	Referrer string `json:"referrer"`
+	Clicks   int64  `json:"clicks"`
+}
+
+type URLAnalytics struct {
+	URLID        uint64         `json:"url_id"`
+	ShortCode    string         `json:"short_code"`
+	Days         int            `json:"days"`
+	TotalClicks  int64          `json:"total_clicks"`
+	WindowClicks int64          `json:"window_clicks"`
+	Daily        []DailyClick   `json:"daily"`
+	Referrers    []ReferrerStat `json:"referrers"`
+}
+
+func sanitizeReferrer(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "Direct"
+	}
+	parsed, err := neturl.Parse(trimmed)
+	if err != nil || parsed.Host == "" {
+		return "Direct"
+	}
+	return strings.ToLower(parsed.Host)
+}
+
+func (s *URLService) RecordClick(urlID uint64, referrer string) {
+	click := &models.Click{
+		URLID:     urlID,
+		ClickedAt: time.Now().UTC(),
+		Referrer:  sanitizeReferrer(referrer),
+	}
+	if err := s.db.Create(click).Error; err != nil {
+		log.Printf("Failed to record click event for url %d: %v", urlID, err)
+	}
+}
+
 func (s *URLService) GetUserURLs(userID uint64) ([]models.URL, error) {
 	var urls []models.URL
 	if err := s.db.Where("user_id = ?", userID).Order("created_at DESC").Find(&urls).Error; err != nil {
 		return nil, err
 	}
 	return urls, nil
+}
+
+func (s *URLService) GetUserURLsPaginated(userID uint64, query string, limit, offset int) ([]models.URL, int64, error) {
+	tx := s.db.Model(&models.URL{}).Where("user_id = ?", userID)
+	q := strings.TrimSpace(query)
+	if q != "" {
+		pattern := "%" + q + "%"
+		tx = tx.Where("short_code ILIKE ? OR original_url ILIKE ?", pattern, pattern)
+	}
+
+	var total int64
+	if err := tx.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+
+	if limit > 0 {
+		tx = tx.Limit(limit)
+	}
+	if offset > 0 {
+		tx = tx.Offset(offset)
+	}
+
+	var urls []models.URL
+	if err := tx.Order("created_at DESC").Find(&urls).Error; err != nil {
+		return nil, 0, err
+	}
+	return urls, total, nil
+}
+
+func (s *URLService) GetURLAnalytics(id uint64, userID uint64, days int) (*URLAnalytics, error) {
+	if days != 7 && days != 30 {
+		days = 7
+	}
+
+	var url models.URL
+	if err := s.db.Where("id = ? AND user_id = ?", id, userID).First(&url).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrURLNotFound
+		}
+		return nil, err
+	}
+
+	now := time.Now().UTC()
+	startDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -(days - 1))
+
+	var clicks []models.Click
+	if err := s.db.Where("url_id = ? AND clicked_at >= ?", id, startDay).Find(&clicks).Error; err != nil {
+		return nil, err
+	}
+
+	dayCounts := make(map[string]int64, days)
+	refCounts := make(map[string]int64)
+	for _, click := range clicks {
+		dayKey := click.ClickedAt.UTC().Format("2006-01-02")
+		dayCounts[dayKey]++
+		ref := click.Referrer
+		if ref == "" {
+			ref = "Direct"
+		}
+		refCounts[ref]++
+	}
+
+	daily := make([]DailyClick, 0, days)
+	for i := 0; i < days; i++ {
+		day := startDay.AddDate(0, 0, i).Format("2006-01-02")
+		daily = append(daily, DailyClick{
+			Date:   day,
+			Clicks: dayCounts[day],
+		})
+	}
+
+	referrers := make([]ReferrerStat, 0, len(refCounts))
+	for ref, count := range refCounts {
+		referrers = append(referrers, ReferrerStat{Referrer: ref, Clicks: count})
+	}
+	// Sort referrers descending by clicks, then alphabetically
+	for i := 0; i < len(referrers); i++ {
+		for j := i + 1; j < len(referrers); j++ {
+			if referrers[j].Clicks > referrers[i].Clicks ||
+				(referrers[j].Clicks == referrers[i].Clicks && referrers[j].Referrer < referrers[i].Referrer) {
+				referrers[i], referrers[j] = referrers[j], referrers[i]
+			}
+		}
+	}
+	if len(referrers) > 5 {
+		referrers = referrers[:5]
+	}
+
+	return &URLAnalytics{
+		URLID:        url.ID,
+		ShortCode:    url.ShortCode,
+		Days:         days,
+		TotalClicks:  url.ClickCount,
+		WindowClicks: int64(len(clicks)),
+		Daily:        daily,
+		Referrers:    referrers,
+	}, nil
 }
 
 func (s *URLService) DeleteURL(ctx context.Context, id uint64, userID uint64) error {
@@ -217,6 +357,10 @@ func (s *URLService) DeleteURL(ctx context.Context, id uint64, userID uint64) er
 			return ErrURLNotFound
 		}
 		return err
+	}
+
+	if err := s.db.Where("url_id = ?", url.ID).Delete(&models.Click{}).Error; err != nil {
+		log.Printf("Failed to delete clicks for url %d: %v", url.ID, err)
 	}
 
 	if err := s.db.Delete(&url).Error; err != nil {

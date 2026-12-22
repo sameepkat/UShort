@@ -25,8 +25,29 @@ func GetUserURLs(urlService *service.URLService) gin.HandlerFunc {
 			return
 		}
 
+		limit := 0
+		if raw := c.Query("limit"); raw != "" {
+			parsed, err := strconv.Atoi(raw)
+			if err != nil || parsed < 1 || parsed > 200 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "limit must be between 1 and 200"})
+				return
+			}
+			limit = parsed
+		}
+
+		offset := 0
+		if raw := c.Query("offset"); raw != "" {
+			parsed, err := strconv.Atoi(raw)
+			if err != nil || parsed < 0 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "offset must be 0 or greater"})
+				return
+			}
+			offset = parsed
+		}
+
+		query := c.Query("q")
 		userId := uint64(userIdValue.(uint))
-		urls, err := urlService.GetUserURLs(userId)
+		urls, total, err := urlService.GetUserURLsPaginated(userId, query, limit, offset)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load URLs"})
 			return
@@ -37,7 +58,51 @@ func GetUserURLs(urlService *service.URLService) gin.HandlerFunc {
 			items = append(items, toShortenResponse(c, &urls[i]))
 		}
 
-		c.JSON(http.StatusOK, gin.H{"urls": items})
+		c.JSON(http.StatusOK, gin.H{
+			"urls":   items,
+			"total":  total,
+			"limit":  limit,
+			"offset": offset,
+		})
+	}
+}
+
+func GetURLAnalytics(urlService *service.URLService) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		userIdValue, exists := c.Get("UserID")
+		if !exists {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
+			return
+		}
+
+		id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid URL ID"})
+			return
+		}
+
+		days := 7
+		if raw := c.Query("days"); raw != "" {
+			parsed, err := strconv.Atoi(raw)
+			if err != nil || (parsed != 7 && parsed != 30) {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "days must be 7 or 30"})
+				return
+			}
+			days = parsed
+		}
+
+		userId := uint64(userIdValue.(uint))
+		analytics, err := urlService.GetURLAnalytics(id, userId, days)
+		if err != nil {
+			if errors.Is(err, service.ErrURLNotFound) {
+				c.JSON(http.StatusNotFound, gin.H{"error": "URL not found"})
+				return
+			}
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load analytics"})
+			return
+		}
+
+		c.JSON(http.StatusOK, analytics)
 	}
 }
 
