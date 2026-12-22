@@ -1,11 +1,13 @@
 package handlers
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/sameepkat/ushort/internal/models"
 	"github.com/sameepkat/ushort/internal/service"
 )
 
@@ -16,14 +18,43 @@ type ShortenRequest struct {
 }
 
 type ShortenResponse struct {
+	ID          uint64     `json:"id"`
+	ShortCode   string     `json:"short_code"`
 	ShortURL    string     `json:"short_url"`
 	OriginalURL string     `json:"original_url"`
-	ExpiresAt   *time.Time `json:"exipres_at,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	ClickCount  int64      `json:"click_count"`
+}
+
+func requestScheme(c *gin.Context) string {
+	if proto := c.GetHeader("X-Forwarded-Proto"); proto != "" {
+		return proto
+	}
+	if c.Request.TLS != nil {
+		return "https"
+	}
+	return "http"
+}
+
+func toShortenResponse(c *gin.Context, url *models.URL) ShortenResponse {
+	resp := ShortenResponse{
+		ID:          url.ID,
+		ShortCode:   url.ShortCode,
+		ShortURL:    fmt.Sprintf("%s://%s/%s", requestScheme(c), c.Request.Host, url.ShortCode),
+		OriginalURL: url.OriginalURL,
+		CreatedAt:   url.CreatedAt,
+		ClickCount:  url.ClickCount,
+	}
+	if !url.ExpiresAt.IsZero() {
+		exp := url.ExpiresAt
+		resp.ExpiresAt = &exp
+	}
+	return resp
 }
 
 func Shorten(urlService *service.URLService) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		var req ShortenRequest
 		raw, exists := c.Get("sanitizedURL")
 		if !exists {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
@@ -32,11 +63,11 @@ func Shorten(urlService *service.URLService) gin.HandlerFunc {
 
 		userIdValue, exists := c.Get("UserID")
 		if !exists {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "can't find user id"})
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
 			return
 		}
 
-		userId := userIdValue.(uint)
+		userId := uint64(userIdValue.(uint))
 
 		req, ok := raw.(ShortenRequest)
 		if !ok {
@@ -44,29 +75,25 @@ func Shorten(urlService *service.URLService) gin.HandlerFunc {
 			return
 		}
 
-		url, err := urlService.CreateShortURL(c.Request.Context(), req.URL, func() *uint64 { v := uint64(userId); return &v }(), req.CustomCode, req.ExpiresAt)
+		url, err := urlService.CreateShortURL(c.Request.Context(), req.URL, &userId, req.CustomCode, req.ExpiresAt)
 		if err != nil {
 			switch {
-			case err.Error() == "custom code already in use":
-				c.JSON(http.StatusConflict, gin.H{"error": "Custom code already in use"})
-			case err == service.ErrRateLimitExceeded:
+			case errors.Is(err, service.ErrCustomCodeTaken):
+				c.JSON(http.StatusConflict, gin.H{"error": "Custom alias is already in use"})
+			case errors.Is(err, service.ErrReservedCode):
+				c.JSON(http.StatusBadRequest, gin.H{"error": "That custom alias is reserved"})
+			case errors.Is(err, service.ErrInvalidCustomCode):
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			case errors.Is(err, service.ErrRateLimitExceeded):
 				c.JSON(http.StatusTooManyRequests, gin.H{"error": err.Error()})
-			case err == service.ErrInvalidURL:
-				c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid URL provided"})
+			case errors.Is(err, service.ErrInvalidURL):
+				c.JSON(http.StatusBadRequest, gin.H{"error": "Please provide a valid http:// or https:// URL"})
 			default:
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create short URL"})
 			}
-
 			return
 		}
 
-		shortURL := fmt.Sprintf("http://%s/%s", c.Request.Host, url.ShortCode)
-
-		c.JSON(http.StatusOK, ShortenResponse{
-			ShortURL:    shortURL,
-			OriginalURL: url.OriginalURL,
-			ExpiresAt:   &url.ExpiresAt,
-		})
-
+		c.JSON(http.StatusOK, toShortenResponse(c, url))
 	}
 }
