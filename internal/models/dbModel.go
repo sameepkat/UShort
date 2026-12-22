@@ -13,3 +13,10 @@ type URL struct {
 	ExpiresAt   time.Time `json:"expires_at"`
 	ClickCount  int64     `json:"click_count" gorm:"not null;default:0"`
 }
+
+type Click struct {
+	ID        uint64    `json:"id" gorm:"primaryKey"`
+	URLID     uint64    `json:"url_id" gorm:"index;not null"`
+	ClickedAt time.Time `json:"clicked_at" gorm:"index;not null"`
+	Referrer  string    `json:"referrer" gorm:"type:text"`
+}

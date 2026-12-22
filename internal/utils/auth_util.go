@@ -15,13 +15,21 @@ var (
 	jwtSecretWarnOnce sync.Once
 )
 
+// ValidateJWTConfig fails fast in release mode when JWT_SECRET is not configured.
+func ValidateJWTConfig(isRelease bool) error {
+	if isRelease && os.Getenv("JWT_SECRET") == "" {
+		return fmt.Errorf("JWT_SECRET environment variable must be set in release mode")
+	}
+	return nil
+}
+
 // GetJWTKey returns the HMAC signing secret from JWT_SECRET, falling back to a dev default with a warning.
 func GetJWTKey() []byte {
 	if secret := os.Getenv("JWT_SECRET"); secret != "" {
 		return []byte(secret)
 	}
 	jwtSecretWarnOnce.Do(func() {
-		log.Println("WARNING: JWT_SECRET not set; using insecure default secret")
+		log.Println("WARNING: JWT_SECRET not set; using insecure default secret (dev only)")
 	})
 	return []byte("asupersecretkey")
 }

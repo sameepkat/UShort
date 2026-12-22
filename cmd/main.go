@@ -11,11 +11,16 @@ import (
 	"github.com/sameepkat/ushort/internal/api/routes"
 	"github.com/sameepkat/ushort/internal/database"
 	"github.com/sameepkat/ushort/internal/service"
+	"github.com/sameepkat/ushort/internal/utils"
 )
 
 func main() {
-	// Enable this in release mode
-	gin.SetMode(gin.ReleaseMode)
+	ginMode := getEnv("GIN_MODE", gin.ReleaseMode)
+	gin.SetMode(ginMode)
+
+	if err := utils.ValidateJWTConfig(ginMode == gin.ReleaseMode); err != nil {
+		log.Fatal(err)
+	}
 
 	databaseURL := os.Getenv("DATABASE_URL")
 	if databaseURL == "" {
