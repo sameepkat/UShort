@@ -1,57 +1,87 @@
 package ratelimit
 
 import (
+	"fmt"
 	"sync"
 	"time"
 )
 
 type RateLimiter struct {
-	mu       sync.Mutex
-	limits   map[uint64]*TokenBucket
-	capacity int
-	rate     time.Duration
+	mu          sync.Mutex
+	limits      map[string]*TokenBucket
+	capacity    int
+	rate        time.Duration
+	lastCleanup time.Time
+	entryTTL    time.Duration
 }
 
 type TokenBucket struct {
 	tokens     int
 	lastRefill time.Time
+	lastSeen   time.Time
 	capacity   int
 	rate       time.Duration
 }
 
 func NewRateLimiter(capacity int, rate time.Duration) *RateLimiter {
+	ttl := time.Duration(capacity) * rate * 10
+	if ttl < 5*time.Minute {
+		ttl = 5 * time.Minute
+	}
 	return &RateLimiter{
-		limits:   make(map[uint64]*TokenBucket),
-		capacity: capacity,
-		rate:     rate,
+		limits:      make(map[string]*TokenBucket),
+		capacity:    capacity,
+		rate:        rate,
+		lastCleanup: time.Now(),
+		entryTTL:    ttl,
 	}
 }
 
-func (r1 *RateLimiter) Allow(userID *uint64) bool {
-	r1.mu.Lock()
-	defer r1.mu.Unlock()
-
+func (r *RateLimiter) Allow(userID *uint64) bool {
 	id := uint64(0)
 	if userID != nil {
 		id = *userID
 	}
-
-	bucket, exists := r1.limits[id]
-	if !exists {
-		bucket = &TokenBucket{
-			tokens:     r1.capacity,
-			lastRefill: time.Now(),
-			capacity:   r1.capacity,
-			rate:       r1.rate,
-		}
-		r1.limits[id] = bucket
-	}
-
-	return bucket.consume()
+	return r.AllowKey(fmt.Sprintf("user:%d", id))
 }
 
-func (tb *TokenBucket) consume() bool {
+func (r *RateLimiter) AllowKey(key string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	now := time.Now()
+	if now.Sub(r.lastCleanup) >= r.entryTTL {
+		for k, b := range r.limits {
+			if now.Sub(b.lastSeen) >= r.entryTTL {
+				delete(r.limits, k)
+			}
+		}
+		r.lastCleanup = now
+	}
+
+	bucket, exists := r.limits[key]
+	if !exists {
+		bucket = &TokenBucket{
+			tokens:     r.capacity,
+			lastRefill: now,
+			lastSeen:   now,
+			capacity:   r.capacity,
+			rate:       r.rate,
+		}
+		r.limits[key] = bucket
+	}
+
+	return bucket.consume(now)
+}
+
+func (r *RateLimiter) Len() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.limits)
+}
+
+func (tb *TokenBucket) consume(now time.Time) bool {
+	tb.lastSeen = now
 	elapsed := now.Sub(tb.lastRefill)
 	tokensToAdd := int(elapsed / tb.rate)
 

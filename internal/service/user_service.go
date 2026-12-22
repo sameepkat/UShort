@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/sameepkat/ushort/internal/models"
 	"golang.org/x/crypto/bcrypt"
@@ -25,8 +26,9 @@ func NewUserService(db *gorm.DB) *UserService {
 }
 
 func (s *UserService) Authenticate(ctx context.Context, email, password string) (*models.User, error) {
+	normalizedEmail := strings.ToLower(strings.TrimSpace(email))
 	var user models.User
-	if err := s.db.WithContext(ctx).Where("email = ?", email).First(&user).Error; err != nil {
+	if err := s.db.WithContext(ctx).Where("email = ?", normalizedEmail).First(&user).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrInvalidCredential
 		}
@@ -41,9 +43,12 @@ func (s *UserService) Authenticate(ctx context.Context, email, password string) 
 	return &user, nil
 }
 
-func (s *UserService) CreateUser(ctx context.Context, email, password string) (*models.User, error) {
+func (s *UserService) CreateUser(ctx context.Context, name, email, password string) (*models.User, error) {
+	normalizedEmail := strings.ToLower(strings.TrimSpace(email))
+	trimmedName := strings.TrimSpace(name)
+
 	var existing models.User
-	if err := s.db.WithContext(ctx).Where("email = ?", email).First(&existing).Error; err == nil {
+	if err := s.db.WithContext(ctx).Where("email = ?", normalizedEmail).First(&existing).Error; err == nil {
 		return nil, ErrEmailExists
 	}
 
@@ -53,7 +58,8 @@ func (s *UserService) CreateUser(ctx context.Context, email, password string) (*
 	}
 
 	user := &models.User{
-		Email:    email,
+		Name:     trimmedName,
+		Email:    normalizedEmail,
 		Password: string(hashedPassword),
 		Role:     "user",
 	}

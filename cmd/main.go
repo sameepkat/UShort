@@ -50,10 +50,15 @@ func main() {
 
 	userService := service.NewUserService(db)
 
+	corsOrigins := parseCSVEnv("CORS_ALLOWED_ORIGINS", []string{
+		"http://localhost:5173",
+		"https://ushortlink.netlify.app",
+	})
+
 	router := gin.Default()
 	router.Use(cors.New(cors.Config{
-		AllowOrigins:     []string{"http://localhost:5173", "https://ushortlink.netlify.app"},
-		AllowMethods:     []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
+		AllowOrigins:     corsOrigins,
+		AllowMethods:     []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
 		AllowHeaders:     []string{"Origin", "Content-Type", "Authorization"},
 		ExposeHeaders:    []string{"Content-Length"},
 		AllowCredentials: true,
@@ -64,7 +69,27 @@ func main() {
 		routes.SetupRoutes(root, urlService, userService)
 	}
 
-	router.Run(":8080")
+	port := getEnv("PORT", "8080")
+	router.Run(":" + port)
+}
+
+func parseCSVEnv(key string, fallback []string) []string {
+	raw, exists := os.LookupEnv(key)
+	if !exists || strings.TrimSpace(raw) == "" {
+		return fallback
+	}
+	parts := strings.Split(raw, ",")
+	origins := make([]string, 0, len(parts))
+	for _, p := range parts {
+		trimmed := strings.TrimRight(strings.TrimSpace(p), "/")
+		if trimmed != "" {
+			origins = append(origins, trimmed)
+		}
+	}
+	if len(origins) == 0 {
+		return fallback
+	}
+	return origins
 }
 
 func getEnv(key, defaultValue string) string {

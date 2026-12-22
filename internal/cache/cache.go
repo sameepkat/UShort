@@ -67,7 +67,7 @@ func (c *Cache) Set(ctx context.Context, shortCode string, url *models.URL, ttl 
 
 	data, err := json.Marshal(item)
 	if err != nil {
-		return nil
+		return err
 	}
 
 	return c.client.Set(ctx, shortCode, data, ttl).Err()
@@ -75,6 +75,10 @@ func (c *Cache) Set(ctx context.Context, shortCode string, url *models.URL, ttl 
 
 func (c *Cache) Delete(ctx context.Context, shortCode string) error {
 	return c.client.Del(ctx, shortCode).Err()
+}
+
+func (c *Cache) Ping(ctx context.Context) error {
+	return c.client.Ping(ctx).Err()
 }
 
 func (c *Cache) Close() error {
